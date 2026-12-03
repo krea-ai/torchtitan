@@ -534,6 +534,22 @@ def _236b(
     )
 
 
+def _118b(
+    attn_backend: str,
+    moe_comm_backend: str,
+    non_blocking_capacity_factor: float | None = None,
+    num_mtp_layers: int = 0,
+) -> DeepSeekV3Model.Config:
+    config = _236b(
+        attn_backend=attn_backend,
+        moe_comm_backend=moe_comm_backend,
+        non_blocking_capacity_factor=non_blocking_capacity_factor,
+        num_mtp_layers=num_mtp_layers,
+    )
+    config.layers = config.layers[:30]
+    return config
+
+
 def _671b(
     attn_backend: str,
     moe_comm_backend: str,
@@ -612,6 +628,7 @@ def _671b(
 deepseekv3_configs = {
     "debugmodel": _debugmodel,
     "16B": _16b,
+    "118B": _118b,
     "236B": _236b,
     "671B": _671b,
 }

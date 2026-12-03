@@ -958,6 +958,18 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
         with sl.log_trace_span("collect_dist_metrics"):
             sl.log_trace_scalar({"global_valid_tokens": int(global_valid_tokens)})
 
+            # Only the last pipeline stage computes a loss. Make that value
+            # available to the other stages before computing global metrics.
+            pp_mesh = parallel_dims.get_optional_mesh("pp")
+            if pp_mesh is not None:
+                if not self.pp_has_last_stage:
+                    accumulated_loss.zero_()
+                torch.distributed.all_reduce(
+                    accumulated_loss,
+                    op=torch.distributed.ReduceOp.SUM,
+                    group=pp_mesh.get_group(),
+                )
+
             if parallel_dims.dp_cp_enabled:
                 loss_mesh = parallel_dims.get_optional_mesh("loss")
 

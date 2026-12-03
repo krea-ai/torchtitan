@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal
 
+import torch
+import torch.distributed as dist
 from spmd_types import SpmdType
 from torch.distributed.device_mesh import DeviceMesh, init_device_mesh
 
@@ -75,6 +78,7 @@ class ParallelDims:
     ep: int
     world_size: int
     spmd_backend: Literal["partial_dtensor", "spmd_types"] = "spmd_types"
+    collnet_axis: str = ""
     # Cache by axis name(s); DeviceMesh equality is by identity, so reuse the
     # same object instead of re-slicing a submesh on every lookup.
     _single_axis_meshes: dict[str, DeviceMesh] = field(default_factory=dict)
@@ -94,6 +98,7 @@ class ParallelDims:
             ep=parallelism_config.expert_parallel_degree,
             world_size=world_size,
             spmd_backend=parallelism_config.spmd_backend,
+            collnet_axis=parallelism_config.collnet_axis,
         )
 
     def __post_init__(self):
@@ -125,6 +130,15 @@ class ParallelDims:
             raise ValueError(
                 f"expert_parallel_degree ({ep}) must divide "
                 f"dp_shard * cp * tp ({sparse_region})"
+            )
+
+        if self.collnet_axis and self.collnet_axis not in (
+            "loss",
+            *MeshAxisName.__members__.values(),
+        ):
+            raise ValueError(
+                f"collnet_axis ({self.collnet_axis!r}) is not a mesh axis. Valid "
+                f"axes: {['loss', *MeshAxisName.__members__.values()]}"
             )
 
     def _mesh_exist(self, name: str, degree: int) -> bool:
@@ -301,7 +315,65 @@ class ParallelDims:
             f"{list(self.get_all_one_dimensional_meshes().keys())}"
         )
 
+        if self.collnet_axis:
+            self._init_collnet_communicator()
+
         return self._world_mesh
+
+    def _init_collnet_communicator(self) -> None:
+        """Eagerly create the NCCL communicator of ``collnet_axis`` with CollNet on.
+
+        NCCL creates communicators lazily on the first collective and reads
+        NCCL_COLLNET_ENABLE at that moment, with the environment variable
+        overriding the per-communicator config. SHARP SAT trees are locked
+        exclusively by the first communicator that enables CollNet, so the
+        world communicator (created first, used for small collectives) must
+        not claim them. Following Megatron-LM's initialize_model_parallel:
+        force the world communicator to exist with CollNet off, flip the
+        variable to 1 for a barrier on the target axis only, then restore 0
+        so every communicator created afterwards stays off.
+        """
+        axis = self.collnet_axis
+        mesh = self._single_axis_meshes.get(axis)
+        if (
+            mesh is None
+            or mesh.size() == 1
+            or axis not in self.get_all_one_dimensional_meshes()
+        ):
+            logger.warning(
+                f"parallelism.collnet_axis={axis!r} has no active communicator "
+                "(degree 1 or disabled); CollNet will not be enabled."
+            )
+            return
+        default_group = dist.distributed_c10d._get_default_group()
+        if getattr(default_group, "bound_device_id", None) is not None:
+            raise ValueError(
+                "collnet_axis requires lazily created sub-communicators, but the "
+                "default process group is bound to a device (ncclCommSplit path), "
+                "which creates all sub-communicators eagerly under one setting."
+            )
+
+        env = "NCCL_COLLNET_ENABLE"
+        if os.environ.get(env, "0") != "0":
+            logger.warning(
+                f"{env}={os.environ[env]} in the environment; overriding to 0 so "
+                f"only the {axis!r} communicator enables CollNet."
+            )
+        os.environ[env] = "0"
+        device_ids = (
+            [torch.cuda.current_device()] if torch.cuda.is_available() else None
+        )
+        # Make sure the world communicator exists before CollNet is turned on.
+        dist.barrier(device_ids=device_ids)
+        os.environ[env] = "1"
+        try:
+            logger.info(
+                f"Creating NCCL communicator for mesh axis {axis!r} "
+                f"(size {mesh.size()}) with CollNet enabled"
+            )
+            dist.barrier(group=mesh.get_group(), device_ids=device_ids)
+        finally:
+            os.environ[env] = "0"
 
     def _validate_meshes(self):
         """Validate that created meshes have the expected sizes."""

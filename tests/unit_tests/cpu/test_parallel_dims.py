@@ -142,6 +142,17 @@ class TestParallelDimsValidation(unittest.TestCase):
             )
 
     @patch("torchtitan.distributed.parallel_dims.device_type", "cpu")
+    def test_validation_collnet_axis(self):
+        """collnet_axis must name a mesh axis; a valid axis is accepted as-is."""
+        kwargs = dict(dp_replicate=2, dp_shard=4, cp=1, tp=1, pp=1, ep=1, world_size=8)
+        with self.assertRaises(ValueError) as cm:
+            ParallelDims(collnet_axis="dp_replicat", **kwargs)
+        self.assertIn("collnet_axis", str(cm.exception))
+        parallel_dims = ParallelDims(collnet_axis="dp_replicate", **kwargs)
+        self.assertEqual(parallel_dims.collnet_axis, "dp_replicate")
+        self.assertEqual(ParallelDims(**kwargs).collnet_axis, "")
+
+    @patch("torchtitan.distributed.parallel_dims.device_type", "cpu")
     def test_enabled_properties(self):
         """Test all enabled properties."""
         # Test with DP enabled

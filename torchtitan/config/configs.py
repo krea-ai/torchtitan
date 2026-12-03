@@ -291,6 +291,22 @@ class ParallelismConfig:
     pp and dp_replicate are outer dimensions unaffected by this constraint.
     """
 
+    collnet_axis: str = ""
+    """
+    Mesh axis whose NCCL communicator is created with CollNet (SHARP in-network
+    aggregation) enabled, e.g. "dp_replicate" for the HSDP gradient all-reduce.
+    Empty means no communicator opts in. Only one axis is supported because the
+    SHARP streaming aggregation trees (SAT) are locked exclusively by the first
+    communicator that claims them.
+
+    Requires NCCL_COLLNET_ENABLE to be unset or 0 in the environment: NCCL lets
+    the environment variable override the per-communicator setting, so
+    torchtitan sets it to 1 only while eagerly creating this axis's communicator
+    and restores 0 afterwards (same approach as Megatron-LM). A global
+    NCCL_COLLNET_ENABLE=1 would instead hand the SAT trees to the world
+    communicator, which is created first.
+    """
+
 
 @dataclass(kw_only=True, slots=True)
 class CompileConfig:
